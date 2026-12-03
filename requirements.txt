@@ -1,0 +1,4 @@
+tkinterdnd2==0.7.0
+pyobjc-framework-Cocoa==13.0
+pyobjc-framework-AVFoundation==13.0
+mutagen==1.48.1
