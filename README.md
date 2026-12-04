@@ -1,177 +1,90 @@
 # DJ_SN Music Library Manager
 
-### v3.20 Public Edition | macOS
+### Version 3.22.0 — Standalone macOS Beta
 
-A Python-based desktop application designed for DJs,
-music producers and audio professionals to organize,
-search, manage and play large music collections.
+A desktop music library management and playback
+application designed for DJs, music producers
+and audio professionals.
 
-An independent, AI-assisted software engineering project
-built around real-world professional audio workflows.
+Developed by Stergios Nikolaou.
 
-## Key Features
+## Features
 
-- Configurable music library location
-- Persistent application settings
 - Music library scanning and indexing
-- SQLite database integration
 - Advanced music search
 - Native macOS audio playback
-- Audio metadata extraction
+- Audio metadata management
 - Playlist creation and management
 - CSV and M3U8 export
 - Playlist and audio ZIP export
 - Drag-and-drop functionality
-- Multithreaded background processing
+- Background processing
 - External storage support
-- Graphical user interface
+- SQLite database integration
+- Custom music library navigation
+- Playback controls and Auto Play Next
 
 ## Desktop and Mobile Integration
 
-The desktop application integrates with a companion
-Flutter-based iOS music player through portable
-playlist ZIP archives.
+The desktop application supports playlist and audio
+transfer to a companion Flutter-based iOS music player
+through portable ZIP archives.
 
-Workflow:
-
-1. Create a playlist on macOS.
-2. Export the playlist and audio files as a ZIP archive.
-3. Transfer the archive through iCloud Drive.
-4. Import the archive into the iOS companion application.
-5. Play the imported music offline.
-
-This end-to-end workflow has been successfully tested
-on a Mac mini M4 Pro and an iPhone 15 Pro Max.
-
-## Technologies Used
-
-### Desktop Application
+## Technology
 
 - Python
 - Tkinter
 - SQLite
 - AVFoundation
 - PyObjC
-- Mutagen
 - TkinterDnD2
-
-### Companion Mobile Application
-
-- Flutter
-- Dart
-- iOS native integration
-- Local audio storage
-- ZIP archive processing
-
-### Development Tools
-
-- Git and GitHub
-- Terminal
-- AI-assisted development tools
-
-## Software Architecture
-
-The desktop application combines a graphical interface,
-local database management, native audio playback,
-persistent configuration and background file operations.
-
-Portable ZIP archives enable file-based interoperability
-between the desktop and mobile applications.
-
-## System Requirements
-
-- macOS
-- Python 3.15 (tested development environment)
-- Tkinter
-- Required Python dependencies
+- Flutter companion application
 
 ## Installation
 
-Create a virtual environment:
+Download:
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-```
+DJ_SN_Music_Library_Manager_v3.22_macOS_ARM64.zip
 
-Install dependencies:
+1. Extract the ZIP archive.
+2. Move DJ_SN Music Library Manager.app to Applications.
+3. Launch the application from Applications or the Dock.
+4. Select your music library.
+5. Scan your music collection.
 
-```bash
-python3 -m pip install -r requirements.txt
-```
+The standalone application does not require
+a separate Python installation.
 
-Launch the application:
+macOS may request permission to access external drives
+and music folders.
 
-```bash
-python3 dj_sn_manager_v3_20.py
-```
+## System Compatibility
 
-Use Set Music Library to select your music collection.
+- macOS
+- Apple Silicon ARM64
 
-## Testing and Validation
+## Third-Party Licenses
 
-Successfully tested workflows include:
-
-- Music library selection
-- Persistent library configuration
-- Music scanning and searching
-- Audio playback controls
-- Playlist ZIP export
-- iCloud file transfer
-- iOS playlist import
-- Offline mobile audio playback
-
-Additional release validation is ongoing.
+Third-party software notices and license documents
+are included in the THIRD_PARTY_LICENSES directory.
 
 ## Project Status
 
-Version: 3.20 Public Edition
+Version 3.22.0 — Beta Release
 
-Active development and release preparation.
-
-The desktop application currently targets macOS.
-The companion iOS application is a separate project
-and is not included in this repository.
-
-## Development Approach
-
-- AI-assisted software development
-- Iterative development and debugging
-- Real-world workflow optimization
-- Functional testing
-- Technical troubleshooting
-- Continuous improvement
-
-## Future Roadmap
-
-- Automated software testing
-- Performance optimization
-- Windows compatibility
-- Improved desktop and mobile integration
-- iOS TestFlight distribution
+Active development and testing.
 
 ## Developer
 
 **Stergios Nikolaou**
 
-Independent Software Projects | Customer Experience |
-Music Technology | AI-Assisted Development
+Music Technology | Independent Software Development
 
-- Website: https://www.stergiosnikolaou.com
-- GitHub: https://github.com/stergiosnikol
+Website: https://www.stergiosnikolaou.com
+
+GitHub: https://github.com/stergiosnikol
 
 ## Copyright
 
 Copyright (c) 2026 Stergios Nikolaou.
 All rights reserved.
-
-## Application Screenshots
-
-### Main Interface
-
-![Main Interface](main-interface.png)
-
-### Music Playback
-
-![Music Playback](music-playback.png)
-
