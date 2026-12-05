@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.24.0
+
+- Added Forward beside Back, with browser-style folder history and disabled buttons when there is no corresponding history.
+- The folder browser restores the last selected track and scroll position. Folder views and track bookmarks survive an app restart.
+- Explicit playback resumes from the saved position. Browsing and restoring a folder leave active playback and Auto Play Next intact.
+- Memory is saved locally in a separate file. Existing catalogs and settings are compatible.
+
 ## 3.23.0 — 2026-12-05
 
 - Clicking the playback progress bar now seeks immediately and updates the elapsed time and progress indicator during playback or pause. Dragging still previews a position and seeks on release.

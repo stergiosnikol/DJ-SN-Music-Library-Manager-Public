@@ -59,6 +59,20 @@ def load_library():
     return str(Path.home() / 'Music')
 
 
+def load_navigation_memory(path):
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    return {
+        'last_folder': data.get('last_folder'),
+        'folders': data['folders'] if isinstance(data.get('folders'), dict) else {},
+        'positions': data['positions'] if isinstance(data.get('positions'), dict) else {},
+    }
+
+
 def _path_key(value):
     return unicodedata.normalize('NFC', value).casefold()
 
@@ -296,7 +310,7 @@ def write_playlist_zip(folder, name, audio, manifest, progress=lambda *_: None):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title('DJ_SN Music Library Manager v3.23.0 — Standalone macOS Beta')
+        root.title('DJ_SN Music Library Manager v3.24.0 — Standalone macOS Beta')
         root.geometry('1100x680')
         DB.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(DB)
@@ -320,8 +334,16 @@ class App:
         self.auto_next = tk.BooleanVar(value=False)
         self.play_queue = []
         self.library_root = load_library()
-        self.folder = tk.StringVar(value=self.library_root)
-        self.history = []
+        self.memory_path = DB.with_name('navigation_memory.json')
+        self.memory = load_navigation_memory(self.memory_path)
+        last_folder = self.memory['last_folder']
+        self.current_folder = (last_folder if isinstance(last_folder, str) and os.path.isabs(last_folder)
+                               and os.path.isdir(last_folder)
+                               else self.library_root)
+        self.folder = tk.StringVar(value=self.current_folder)
+        self.back_history = []
+        self.forward_history = []
+        self.displayed_folder = None
         self.browser_mode = True  # Show real disk folders, like Finder
         self.scan_queue = queue.Queue()
         self.copy_queue = queue.Queue()
@@ -331,8 +353,13 @@ class App:
         self.scope = tk.StringVar(value='folder')
         top = ttk.Frame(root, padding=12); top.pack(fill='x')
         ttk.Label(top, text='Music folder:').pack(side='left')
-        ttk.Entry(top, textvariable=self.folder, width=35).pack(side='left', padx=6)
-        ttk.Button(top, text='Back', command=self.back).pack(side='left', padx=2)
+        folder_entry = ttk.Entry(top, textvariable=self.folder, width=35)
+        folder_entry.pack(side='left', padx=6)
+        folder_entry.bind('<Return>', lambda event: self.navigate(self.folder.get()))
+        self.back_button = ttk.Button(top, text='Back', command=self.back, state='disabled')
+        self.back_button.pack(side='left', padx=2)
+        self.forward_button = ttk.Button(top, text='Forward', command=self.forward, state='disabled')
+        self.forward_button.pack(side='left', padx=2)
         ttk.Button(top, text='Up', command=self.up).pack(side='left', padx=2)
         ttk.Button(top, text='Home', command=self.home).pack(side='left', padx=2)
         ttk.Button(top, text='Browse', command=self.browse).pack(side='left', padx=2)
@@ -382,6 +409,7 @@ class App:
         self.tree.configure(yscrollcommand=vs.set)
         self.tree.pack(side='left', fill='both', expand=True); vs.pack(side='right', fill='y')
         self.tree.bind('<Double-1>', self.open_or_play)
+        self.tree.bind('<<TreeviewSelect>>', self._remember_track_selection)
         self.tree.bind('<ButtonRelease-1>', lambda event: self.tree.focus_set(), add='+')
         self.root.bind_all('<Left>', lambda event: self.seek_key(event, -10), add='+')
         self.root.bind_all('<Right>', lambda event: self.seek_key(event, 10), add='+')
@@ -467,40 +495,36 @@ class App:
         except OSError as exc:
             messagebox.showerror('Finder error', str(exc))
 
-    def _launch_player(self, path, offset=0.0, paused=False):
+    def _launch_player(self, path, offset=0.0):
         """Play with AVAudioPlayer when available, otherwise use plain afplay."""
-        self.play_generation += 1
-        generation = self.play_generation
-        self.position = max(0.0, float(offset))
-        self.playing_path = path
-        self.paused = bool(paused)
         if AV_AUDIO_AVAILABLE:
             url = NSURL.fileURLWithPath_(str(path))
             player, error = AVAudioPlayer.alloc().initWithContentsOfURL_error_(url, None)
             if player is None:
                 raise RuntimeError(f'AVFoundation could not open audio: {error}')
-            self.native_player = player
-            self.player = None
             player.prepareToPlay()
-            self.track_duration = max(0.0, float(player.duration()))
-            self._reset_timeline(self.track_duration)
-            player.setCurrentTime_(min(self.position, float(player.duration())))
-            if not paused and not player.play():
+            duration = max(0.0, float(player.duration()))
+            offset = offset if isinstance(offset, (int, float)) and 0 < offset < duration else 0.0
+            player.setCurrentTime_(offset)
+            if not player.play():
                 raise RuntimeError('AVFoundation could not start playback')
+            self.native_player = player
+            self.track_duration = duration
             self.started_at = None
         else:
-            # afplay is playback-only: its -s flag is playback speed, NOT seeking.
-            # Never pass -s; it caused the +10-second bug in v3.11.
-            if offset:
-                raise RuntimeError('Install PyObjC to enable seeking.')
-            self.native_player = None
-            self.track_duration = 0.0
-            self._reset_timeline(0.0)
+            # afplay's -s changes playback speed. Only AVAudioPlayer can seek.
             self.player = subprocess.Popen(['/usr/bin/afplay', path],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.started_at = None if paused else time.monotonic()
-            if paused:
-                self.player.send_signal(signal.SIGSTOP)
+            offset = 0.0
+            self.track_duration = 0.0
+            self.started_at = time.monotonic()
+        self.playing_path = path
+        self.position = offset
+        self.paused = False
+        self.play_generation += 1
+        generation = self.play_generation
+        self._reset_timeline(self.track_duration)
+        self._update_timeline()
         self._set_playing_label()
         self.root.after(400, lambda: self.check_player(generation))
 
@@ -525,18 +549,22 @@ class App:
         if not selection:
             messagebox.showinfo('Play', 'Select a track first.'); return
         path = selection[0]
-        if not Path(path).is_file():
+        if not os.path.isfile(path):
             messagebox.showerror('File missing', 'Audio file not found. Check your music drive.'); return
         if sys.platform != 'darwin':
             messagebox.showerror('macOS only', 'Playback requires macOS.'); return
         # Snapshot only audio files in the selected track's physical folder.
         # This avoids jumping to another folder when browsing/searching.
         folder = Path(path).parent
-        self.play_queue = [str(p) for p in sorted(folder.iterdir(), key=lambda p: p.name.casefold())
-                           if p.is_file() and p.suffix.lower() in EXTS and not p.name.startswith('.')]
-        self.stop()
         try:
-            self._launch_player(path)
+            play_queue = [str(p) for p in sorted(folder.iterdir(), key=lambda p: p.name.casefold())
+                          if os.path.isfile(p) and p.suffix.lower() in EXTS and not p.name.startswith('.')]
+        except OSError:
+            play_queue = [path]
+        self.stop()
+        self.play_queue = play_queue
+        try:
+            self._launch_player(path, self.memory['positions'].get(path, 0.0))
         except (OSError, RuntimeError) as exc:
             messagebox.showerror('Playback error', str(exc))
 
@@ -554,20 +582,21 @@ class App:
             self.root.after(400, lambda: self.check_player(generation))
         else:
             finished_path = self.playing_path
+            self.memory['positions'].pop(finished_path, None)
             # A naturally finished track may advance only within its own folder.
             next_path = None
             if self.auto_next.get() and finished_path in self.play_queue:
                 index = self.play_queue.index(finished_path)
-                if index + 1 < len(self.play_queue):
-                    candidate = self.play_queue[index + 1]
-                    if Path(candidate).is_file():
-                        next_path = candidate
+                next_path = next((path for path in self.play_queue[index + 1:]
+                                  if os.path.isfile(path)), None)
             self.native_player = None
             self.player = None
             self.paused = False
             self.playing_path = None
             self.started_at = None
             self.position = 0.0
+            self.dragging_timeline = False
+            self.timeline_drag_target = None
             if next_path:
                 try:
                     self._launch_player(next_path)
@@ -577,10 +606,9 @@ class App:
                     return
                 except (OSError, RuntimeError) as exc:
                     self.now_playing.set(f'Auto Play error: {exc}')
+                    self._update_timeline(finished=True)
                     return
             self.now_playing.set('Playback finished')
-            self.dragging_timeline = False
-            self.timeline_drag_target = None
             self._update_timeline(finished=True)
 
     def pause_resume(self):
@@ -709,6 +737,13 @@ class App:
             self.player = None
 
     def stop(self):
+        if self.native_player is not None and self.playing_path:
+            positions = self.memory['positions']
+            position = self.current_position()
+            if self._player_active() and 0 < position < self.track_duration:
+                positions[self.playing_path] = position
+            else:
+                positions.pop(self.playing_path, None)
         self._stop_process()
         self.paused = False
         self.playing_path = None
@@ -723,7 +758,21 @@ class App:
             messagebox.showinfo('Export in progress', 'Wait for the playlist ZIP export to finish.',
                                 parent=self.root)
             return
+        self._remember_folder_view()
         self.stop()
+        try:
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=self.memory_path.parent,
+                                             prefix='.navigation-', delete=False) as temporary:
+                temporary_path = Path(temporary.name)
+                try:
+                    json.dump(self.memory, temporary)
+                    temporary.flush()
+                    temporary_path.replace(self.memory_path)
+                finally:
+                    temporary_path.unlink(missing_ok=True)
+        except OSError as exc:
+            messagebox.showwarning('Navigation memory', f'Could not save navigation memory: {exc}',
+                                   parent=self.root)
         self.db.close()
         self.root.destroy()
 
@@ -749,7 +798,7 @@ class App:
         if not selection:
             return None
         path = selection[0]
-        if not Path(path).is_file() or Path(path).suffix.lower() not in EXTS:
+        if not os.path.isfile(path) or Path(path).suffix.lower() not in EXTS:
             return None
         if self.playing_path == path and self._player_active():
             self.pause_resume()
@@ -761,34 +810,84 @@ class App:
         selection = self.tree.selection()
         if selection and self.browser_mode and Path(selection[0]).is_dir():
             self.navigate(selection[0])
-        elif selection and Path(selection[0]).is_file():
+        elif selection and os.path.isfile(selection[0]):
             self.play_selected()
 
-    def navigate(self, path):
-        path = str(Path(path).expanduser())
-        if not Path(path).is_dir():
-            messagebox.showerror('Folder unavailable', 'Folder not found. Is your music drive connected?')
-            return
-        current = self.folder.get()
-        if current != path:
-            self.history.append(current)
+    def _update_navigation_buttons(self):
+        self.back_button.configure(state='normal' if self.back_history else 'disabled')
+        self.forward_button.configure(state='normal' if self.forward_history else 'disabled')
+
+    def _record_folder_visit(self, path):
+        if path != self.current_folder:
+            self.back_history.append(self.current_folder)
+            self.forward_history.clear()
+            self.current_folder = path
+            self._update_navigation_buttons()
+
+    def _show_folder(self, path):
         self.folder.set(path)
         self.browser_mode = True
         self.scope.set('folder')
         self.query.set('')
         self.refresh()
 
-    def back(self):
-        while self.history:
-            path = self.history.pop()
-            if Path(path).is_dir():
-                self.folder.set(path)
-                self.browser_mode = True
-                self.scope.set('folder')
-                self.query.set('')
-                self.refresh()
+    def navigate(self, path):
+        path = os.path.abspath(os.path.expanduser(path))
+        if not os.path.isdir(path):
+            messagebox.showerror('Folder unavailable', 'Folder not found. Is your music drive connected?')
+            return
+        self._show_folder(path)
+
+    def _move_in_history(self, source, destination, unavailable_message):
+        while source:
+            path = source.pop()
+            if os.path.isdir(path):
+                destination.append(self.current_folder)
+                self.current_folder = path
+                self._show_folder(path)
+                self._update_navigation_buttons()
                 return
-        self.status.set('No previous folder in this session.')
+        self._update_navigation_buttons()
+        self.status.set(unavailable_message)
+
+    def back(self):
+        self._move_in_history(self.back_history, self.forward_history, 'No previous folder is available.')
+
+    def forward(self):
+        self._move_in_history(self.forward_history, self.back_history, 'No later folder is available.')
+
+    def _folder_memory(self, folder):
+        state = self.memory['folders'].get(folder)
+        if not isinstance(state, dict):
+            state = self.memory['folders'][folder] = {}
+        return state
+
+    def _remember_track_selection(self, event=None):
+        if self.displayed_folder is None:
+            return
+        selected = self.tree.selection()
+        focused = self.tree.focus()
+        if focused in selected and self.tree.set(focused, 'ext') in EXTS:
+            track = focused
+        else:
+            track = next((row for row in selected if self.tree.set(row, 'ext') in EXTS), None)
+        if track:
+            self._folder_memory(self.displayed_folder)['track'] = track
+
+    def _remember_folder_view(self):
+        if self.displayed_folder is not None:
+            self._remember_track_selection()
+            self._folder_memory(self.displayed_folder)['scroll'] = self.tree.yview()[0]
+
+    def _restore_folder_view(self, folder):
+        state = self._folder_memory(folder)
+        track = state.get('track')
+        if isinstance(track, str) and self.tree.exists(track) and self.tree.set(track, 'ext') in EXTS:
+            self.tree.selection_set(track)
+            self.tree.focus(track)
+        scroll = state.get('scroll', 0.0)
+        if isinstance(scroll, (int, float)) and 0 <= scroll <= 1:
+            self.tree.yview_moveto(scroll)
 
     def up(self):
         current = Path(self.folder.get())
@@ -1062,21 +1161,23 @@ class App:
         self.root.after(150, self.poll_scan)
 
     def refresh(self):
+        self._remember_folder_view()
+        self.displayed_folder = None
         for row in self.tree.get_children():
             self.tree.delete(row)
         # Finder-style view: immediate subfolders AND audio files in the same list.
         # Only reads the current directory; never recursively scans the music drive.
         if self.browser_mode and not self.query.get().strip() and self.scope.get() == 'folder':
-            base = Path(self.folder.get())
-            if not base.is_dir():
+            base = Path(os.path.abspath(os.path.expanduser(self.folder.get())))
+            if not os.path.isdir(base):
                 self.status.set('Music library unavailable. Connect your drive and try Home.')
                 return
             try:
                 entries = list(base.iterdir())
-                folders = sorted((p for p in entries if p.is_dir() and not p.name.startswith('.')
+                folders = sorted((p for p in entries if os.path.isdir(p) and not p.name.startswith('.')
                                   and p.name not in ('$RECYCLE.BIN', 'System Volume Information')),
                                  key=lambda p: p.name.casefold())
-                audio = sorted((p for p in entries if p.is_file() and p.suffix.lower() in EXTS
+                audio = sorted((p for p in entries if os.path.isfile(p) and p.suffix.lower() in EXTS
                                 and not p.name.startswith('.')), key=lambda p: p.name.casefold())
                 for p in folders:
                     self.tree.insert('', 'end', iid=str(p), values=('📁 ' + p.name, str(base), 'Folder', '', str(p)))
@@ -1087,6 +1188,11 @@ class App:
                     self.tree.insert('', 'end', iid=str(p),
                                      values=(p.name, str(base), p.suffix.lower(),
                                              'YES' if str(p) in selected else '', str(p)))
+                folder = str(base)
+                self._record_folder_visit(folder)
+                self.displayed_folder = folder
+                self.memory['last_folder'] = folder
+                self._restore_folder_view(folder)
                 self.status.set(f'{base.name}: {len(folders)} folders | {len(audio)} audio files | '
                                 'Double-click folder to open / song to play')
             except OSError as exc:

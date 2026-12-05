@@ -1,6 +1,6 @@
 # DJ_SN Music Library Manager
 
-### Version 3.23.0 — Standalone macOS Beta
+### Version 3.24.0 — Standalone macOS Beta
 
 A desktop music library management and playback
 application designed for DJs, music producers
@@ -23,6 +23,14 @@ Developed by Stergios Nikolaou.
 - SQLite database integration
 - Custom music library navigation
 - Playback controls and Auto Play Next
+
+## Smart Navigation & Track Memory
+
+- Use Back and Forward to retrace folder visits during the current session. Opening a new folder after going back discards the forward path.
+- The folder browser remembers the last visited folder, the last track selected in each folder, and each folder's scroll position across app restarts.
+- Select a track and use Play selected, double-click it, or press Space to continue from its saved playback position. Finished tracks start from the beginning. Auto Play Next starts the next track from the beginning.
+- Browsing and restoring a selection leave the current player alone. A file or folder that is unavailable is skipped or shown as unavailable.
+- The app saves this memory locally on close in `navigation_memory.json`, alongside the existing catalog and settings.
 
 ## Playback shortcuts
 
@@ -48,7 +56,7 @@ through portable ZIP archives.
 
 ## Installation
 
-[Download the standalone macOS ARM64 ZIP](https://github.com/stergiosnikol/DJ-SN-Music-Library-Manager-Public/releases/download/v3.23.0/DJ_SN_Music_Library_Manager_v3.23.0_macOS_ARM64.zip).
+Open the provided `DJ_SN_Music_Library_Manager_v3.24.0_macOS_ARM64.zip` archive.
 
 1. Extract the ZIP archive.
 2. Move DJ_SN Music Library Manager.app to Applications.
@@ -72,7 +80,7 @@ are included in the THIRD_PARTY_LICENSES directory.
 
 ## Project Status
 
-Version 3.23.0 — Beta Release
+Version 3.24.0 — Beta Release
 
 Active development and testing.
 

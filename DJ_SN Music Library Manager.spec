@@ -9,7 +9,7 @@ datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
 
 a = Analysis(
-    ['dj_sn_manager_v3_23.py'],
+    ['dj_sn_manager_v3_24.py'],
     pathex=[],
     binaries=binaries,
     datas=datas,
@@ -55,9 +55,9 @@ app = BUNDLE(
     name='DJ_SN Music Library Manager.app',
     icon='DJ_SN_Icon.icns',
     bundle_identifier='com.snproductions.djsnmanager',
-    version='3.23.0',
+    version='3.24.0',
     info_plist={
-        'CFBundleVersion': '3.23.0',
-        'CFBundleShortVersionString': '3.23.0',
+        'CFBundleVersion': '3.24.0',
+        'CFBundleShortVersionString': '3.24.0',
     },
 )
