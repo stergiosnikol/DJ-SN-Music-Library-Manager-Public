@@ -5,7 +5,7 @@
 - Back and Forward select and reveal the playing or paused track when its full path is present in the destination folder.
 - Active-track focus leaves playback and the remembered manual folder view intact. Folders without the active track restore their saved selection and scroll.
 
-## 3.24.0
+## 3.24.0 (included in v3.24.1)
 
 - Added Forward beside Back, with browser-style folder history and disabled buttons when there is no corresponding history.
 - The folder browser restores the last selected track and scroll position. Folder views and track bookmarks survive an app restart.
