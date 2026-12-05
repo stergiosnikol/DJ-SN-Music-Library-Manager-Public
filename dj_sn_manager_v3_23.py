@@ -296,7 +296,7 @@ def write_playlist_zip(folder, name, audio, manifest, progress=lambda *_: None):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title('DJ_SN Music Library Manager v3.22 — Standalone macOS Beta')
+        root.title('DJ_SN Music Library Manager v3.23.0 — Standalone macOS Beta')
         root.geometry('1100x680')
         DB.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(DB)
@@ -316,6 +316,7 @@ class App:
         self.duration_label = tk.StringVar(value='00:00')
         self.track_duration = 0.0
         self.dragging_timeline = False
+        self.timeline_drag_target = None
         self.auto_next = tk.BooleanVar(value=False)
         self.play_queue = []
         self.library_root = load_library()
@@ -382,9 +383,6 @@ class App:
         self.tree.pack(side='left', fill='both', expand=True); vs.pack(side='right', fill='y')
         self.tree.bind('<Double-1>', self.open_or_play)
         self.tree.bind('<ButtonRelease-1>', lambda event: self.tree.focus_set(), add='+')
-        # Global shortcuts: selection stays active even after clicking controls.
-        # Do not intercept typing in text fields.
-        self.root.bind_all('<space>', self.space_play_pause, add='+')
         self.root.bind_all('<Left>', lambda event: self.seek_key(event, -10), add='+')
         self.root.bind_all('<Right>', lambda event: self.seek_key(event, 10), add='+')
         self.setup_drag_source()
@@ -403,10 +401,11 @@ class App:
         ttk.Label(timeline, textvariable=self.duration_label, width=6).pack(side='left')
         self.timeline.bind('<ButtonPress-1>', self._timeline_press)
         self.timeline.bind('<ButtonRelease-1>', self._timeline_release)
-        self.timeline.configure(command=self._timeline_move)
+        self.timeline.bind('<B1-Motion>', self._timeline_move)
         root.protocol('WM_DELETE_WINDOW', self.close)
         self.status = tk.StringVar(value='Ready. Choose ONE music folder to scan first.')
         ttk.Label(root, textvariable=self.status, padding=12).pack(fill='x')
+        self._bind_playback_shortcut()
         self.refresh()
         if not DND_AVAILABLE:
             self.root.after(300, lambda: self.status.set(
@@ -541,14 +540,15 @@ class App:
         except (OSError, RuntimeError) as exc:
             messagebox.showerror('Playback error', str(exc))
 
+    def _player_active(self):
+        if self.native_player is not None:
+            return self.paused or bool(self.native_player.isPlaying())
+        return self.player is not None and self.player.poll() is None
+
     def check_player(self, generation):
         if generation != self.play_generation or not self.playing_path:
             return
-        if self.native_player is not None:
-            active = self.paused or bool(self.native_player.isPlaying())
-        else:
-            active = self.player is not None and self.player.poll() is None
-        if active:
+        if self._player_active():
             self._set_playing_label()
             self._update_timeline()
             self.root.after(400, lambda: self.check_player(generation))
@@ -579,6 +579,8 @@ class App:
                     self.now_playing.set(f'Auto Play error: {exc}')
                     return
             self.now_playing.set('Playback finished')
+            self.dragging_timeline = False
+            self.timeline_drag_target = None
             self._update_timeline(finished=True)
 
     def pause_resume(self):
@@ -613,7 +615,9 @@ class App:
         return f'{seconds // 60:02d}:{seconds % 60:02d}'
 
     def _reset_timeline(self, duration):
-        self.timeline.configure(to=max(1.0, duration))
+        self.dragging_timeline = False
+        self.timeline_drag_target = None
+        self.timeline.configure(to=duration if duration > 0 else 1.0)
         self.timeline_value.set(0.0)
         self.elapsed_label.set('00:00')
         self.duration_label.set(self._clock(duration) if duration > 0 else '--:--')
@@ -628,26 +632,38 @@ class App:
         self.elapsed_label.set(self._clock(current))
 
     def _timeline_press(self, event):
-        self.dragging_timeline = True
+        if self.native_player is not None and self.playing_path and self.track_duration > 0:
+            self._seek_to(self.timeline.get(event.x, event.y))
+            self.dragging_timeline = True
+            self.timeline_drag_target = None
+        return 'break'
 
-    def _timeline_move(self, value):
+    def _timeline_move(self, event):
         if self.dragging_timeline:
-            self.elapsed_label.set(self._clock(float(value)))
+            self.timeline_drag_target = self.timeline.get(event.x, event.y)
+            self.timeline_value.set(self.timeline_drag_target)
+            self.elapsed_label.set(self._clock(self.timeline_drag_target))
+        return 'break'
 
     def _timeline_release(self, event):
+        target = self.timeline_drag_target
         self.dragging_timeline = False
-        if self.native_player is None or not self.playing_path:
-            self._update_timeline()
-            return
-        target = min(self.track_duration, max(0.0, self.timeline_value.get()))
+        self.timeline_drag_target = None
+        if target is not None:
+            self._seek_to(target)
+        return 'break'
+
+    def _seek_to(self, seconds):
+        target = min(self.track_duration, max(0.0, seconds))
         self.native_player.setCurrentTime_(target)
         self.position = target
         self._update_timeline()
         self._set_playing_label()
+        return target
 
     def _typing_focus(self, event):
         widget = getattr(event, 'widget', None)
-        return isinstance(widget, (tk.Entry, tk.Text, ttk.Entry, ttk.Combobox, tk.Spinbox))
+        return isinstance(widget, (tk.Entry, tk.Text, ttk.Entry, tk.Spinbox, ttk.Spinbox))
 
     def seek_seconds(self, seconds):
         """Move exactly 10 seconds using AVAudioPlayer's actual timeline."""
@@ -660,12 +676,7 @@ class App:
                 'python3 -m pip install pyobjc-framework-AVFoundation\n'
                 'Then restart DJ_SN Manager. Play/Pause still works without it.')
             return
-        duration = float(self.native_player.duration())
-        target = min(duration, max(0.0, self.current_position() + seconds))
-        self.native_player.setCurrentTime_(target)
-        self.position = target
-        self._set_playing_label()
-        self._update_timeline()
+        target = self._seek_to(self.current_position() + seconds)
         self.status.set(f'Seek {seconds:+d} seconds → {int(target // 60):02d}:{int(target % 60):02d}')
 
     def seek_key(self, event, seconds):
@@ -716,17 +727,31 @@ class App:
         self.db.close()
         self.root.destroy()
 
+    def _bind_playback_shortcut(self):
+        # Tk's widget classes handle Space before a toplevel or all binding.
+        # Run playback first so Treeview keeps its selection and buttons fire once.
+        tag = 'DJ_SN_Playback'
+        self.root.bind_class(tag, '<space>', self.space_play_pause)
+        for modifier in ('Shift', 'Control', 'Command', 'Option'):
+            self.root.bind_class(tag, f'<{modifier}-space>', lambda event: None)
+
+        def add_tag(widget):
+            widget.bindtags((tag, *widget.bindtags()))
+            for child in widget.winfo_children():
+                add_tag(child)
+
+        add_tag(self.root)
+
     def space_play_pause(self, event=None):
-        """Space plays selected audio or toggles pause, regardless of list focus."""
         if event is not None and self._typing_focus(event):
             return None
         selection = self.tree.selection()
         if not selection:
-            return 'break'
+            return None
         path = selection[0]
         if not Path(path).is_file() or Path(path).suffix.lower() not in EXTS:
-            return 'break'
-        if self.playing_path == path and (self.native_player is not None or (self.player is not None and self.player.poll() is None)):
+            return None
+        if self.playing_path == path and self._player_active():
             self.pause_resume()
         else:
             self.play_selected()
