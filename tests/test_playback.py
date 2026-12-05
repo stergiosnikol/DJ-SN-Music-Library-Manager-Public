@@ -6,7 +6,7 @@ from pathlib import Path
 from tkinter import ttk
 from unittest.mock import patch
 
-import dj_sn_manager_v3_24 as manager
+import dj_sn_manager_v3_24_1 as manager
 
 
 class PlaybackTests(unittest.TestCase):

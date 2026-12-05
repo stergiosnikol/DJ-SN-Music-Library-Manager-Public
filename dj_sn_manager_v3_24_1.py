@@ -310,7 +310,7 @@ def write_playlist_zip(folder, name, audio, manifest, progress=lambda *_: None):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title('DJ_SN Music Library Manager v3.24.0 — Standalone macOS Beta')
+        root.title('DJ_SN Music Library Manager v3.24.1 — Standalone macOS Beta')
         root.geometry('1100x680')
         DB.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(DB)
@@ -344,6 +344,7 @@ class App:
         self.back_history = []
         self.forward_history = []
         self.displayed_folder = None
+        self.history_focus = None
         self.browser_mode = True  # Show real disk folders, like Finder
         self.scan_queue = queue.Queue()
         self.copy_queue = queue.Queue()
@@ -845,6 +846,7 @@ class App:
                 destination.append(self.current_folder)
                 self.current_folder = path
                 self._show_folder(path)
+                self._focus_active_track(path)
                 self._update_navigation_buttons()
                 return
         self._update_navigation_buttons()
@@ -855,6 +857,18 @@ class App:
 
     def forward(self):
         self._move_in_history(self.forward_history, self.back_history, 'No later folder is available.')
+
+    def _focus_active_track(self, folder):
+        track = self.playing_path
+        # Treeview item IDs are full file paths from the destination listing.
+        if self.displayed_folder != folder or not track or not self.tree.exists(track):
+            return
+        if not self._player_active():
+            return
+        self.tree.selection_set(track)
+        self.tree.focus(track)
+        self.tree.see(track)
+        self.history_focus = (track, self.tree.yview()[0])
 
     def _folder_memory(self, folder):
         state = self.memory['folders'].get(folder)
@@ -871,13 +885,17 @@ class App:
             track = focused
         else:
             track = next((row for row in selected if self.tree.set(row, 'ext') in EXTS), None)
-        if track:
+        if track and (self.history_focus is None or track != self.history_focus[0]):
+            self.history_focus = None
             self._folder_memory(self.displayed_folder)['track'] = track
 
     def _remember_folder_view(self):
         if self.displayed_folder is not None:
             self._remember_track_selection()
-            self._folder_memory(self.displayed_folder)['scroll'] = self.tree.yview()[0]
+            scroll = self.tree.yview()[0]
+            # Automatic selection and scrolling are temporary. Remember later user changes.
+            if self.history_focus is None or scroll != self.history_focus[1]:
+                self._folder_memory(self.displayed_folder)['scroll'] = scroll
 
     def _restore_folder_view(self, folder):
         state = self._folder_memory(folder)
@@ -1163,6 +1181,7 @@ class App:
     def refresh(self):
         self._remember_folder_view()
         self.displayed_folder = None
+        self.history_focus = None
         for row in self.tree.get_children():
             self.tree.delete(row)
         # Finder-style view: immediate subfolders AND audio files in the same list.

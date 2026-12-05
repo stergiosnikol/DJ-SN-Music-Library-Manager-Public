@@ -9,7 +9,7 @@ from pathlib import Path
 from tkinter import ttk
 from unittest.mock import patch
 
-import dj_sn_manager_v3_24 as manager
+import dj_sn_manager_v3_24_1 as manager
 
 
 class NavigationMemoryTests(unittest.TestCase):
@@ -293,4 +293,106 @@ class NavigationMemoryTests(unittest.TestCase):
         self.start_app()
         self.assert_folder(self.library)
         self.assertEqual(self.app.memory['positions'], {})
+        self.assertIsNone(self.app.playing_path)
+
+    def prepare_active_focus(self):
+        manual, scroll = self.make_scrollable_folder()
+        active = self.track(self.alpha, 'zzz-active')
+        self.app.refresh()
+        # Play from the library's folder before leaving it, then remember a
+        # different selection and park the viewport well above the player row.
+        self.play(active)
+        self.app._seek_to(28)
+        self.select(manual)
+        self.app.tree.yview_moveto(scroll)
+        self.root.update()
+        return active, manual, scroll
+
+    def assert_active_row_visible(self, track):
+        self.root.update()
+        self.assertEqual(self.app.tree.selection(), (track,))
+        self.assertEqual(self.app.tree.focus(), track)
+        self.assertTrue(self.app.tree.bbox(track))
+
+    def test_back_reveals_playing_track_without_touching_player(self):
+        active, manual, scroll = self.prepare_active_focus()
+        self.app.navigate(self.beta)
+        player = self.app.native_player
+        generation = self.app.play_generation
+        queue = self.app.play_queue[:]
+        with patch.object(self.app, '_launch_player', wraps=self.app._launch_player) as launch, patch.object(
+            self.app, '_seek_to', wraps=self.app._seek_to
+        ) as seek, patch.object(self.app, 'pause_resume', wraps=self.app.pause_resume) as pause:
+            self.app.back_button.invoke()
+            self.assert_active_row_visible(active)
+            launch.assert_not_called()
+            seek.assert_not_called()
+            pause.assert_not_called()
+        self.assertIs(self.app.native_player, player)
+        self.assertTrue(player.isPlaying())
+        self.assertAlmostEqual(self.app.current_position(), 28, delta=0.8)
+        self.assertEqual(self.app.play_generation, generation)
+        self.assertEqual(self.app.play_queue, queue)
+        self.assertGreater(self.app.tree.yview()[0], scroll)
+        self.assertEqual(self.app.memory['folders'][str(self.alpha)]['track'], manual)
+
+    def test_forward_reveals_paused_track_and_keeps_exact_position(self):
+        active, _, scroll = self.prepare_active_focus()
+        self.app.pause_resume()
+        player = self.app.native_player
+        position = self.app.current_position()
+        generation = self.app.play_generation
+        self.app.back()
+        self.assert_folder(self.library)
+        self.app.forward_button.invoke()
+        self.assert_active_row_visible(active)
+        self.assertGreater(self.app.tree.yview()[0], scroll)
+        self.assertTrue(self.app.paused)
+        self.assertIs(player, self.app.native_player)
+        self.assertEqual(self.app.current_position(), position)
+        self.assertEqual(self.app.play_generation, generation)
+
+    def test_history_restores_view_when_only_the_filename_matches(self):
+        for index in range(120):
+            (self.beta / f'{index:03d}.wav').touch()
+        duplicate = self.track(self.beta, 'zzz-active')
+        remembered = str(self.beta / '080.wav')
+        self.app.navigate(self.beta)
+        self.select(remembered)
+        self.app.tree.yview_moveto(0.45)
+        scroll = self.app.tree.yview()[0]
+        active, _, _ = self.prepare_active_focus()
+        self.assertEqual(Path(duplicate).name, Path(active).name)
+        self.app.back()
+        self.assert_folder(self.beta)
+        self.assertTrue(self.app.tree.exists(duplicate))
+        self.assertEqual(self.app.tree.selection(), (remembered,))
+        self.assertAlmostEqual(self.app.tree.yview()[0], scroll, delta=0.01)
+        self.assertEqual(self.app.playing_path, active)
+        self.assertTrue(self.app.native_player.isPlaying())
+
+    def test_automatic_focus_leaves_persistent_manual_view_intact(self):
+        active, manual, scroll = self.prepare_active_focus()
+        self.app.navigate(self.beta)
+        self.app.back()
+        self.assert_active_row_visible(active)
+        self.close_app()
+        self.start_app()
+        self.assert_folder(self.alpha)
+        self.assertEqual(self.app.tree.selection(), (manual,))
+        self.assertAlmostEqual(self.app.tree.yview()[0], scroll, delta=0.01)
+        self.assertIsNone(self.app.playing_path)
+
+    def test_direct_navigation_and_stopped_history_use_manual_view(self):
+        active, manual, scroll = self.prepare_active_focus()
+        self.app.navigate(self.beta)
+        self.app.navigate(self.alpha)
+        self.assertEqual(self.app.tree.selection(), (manual,))
+        self.assertAlmostEqual(self.app.tree.yview()[0], scroll, delta=0.01)
+        self.assertEqual(self.app.playing_path, active)
+        self.app.stop()
+        self.app.back()
+        self.app.forward()
+        self.assertEqual(self.app.tree.selection(), (manual,))
+        self.assertAlmostEqual(self.app.tree.yview()[0], scroll, delta=0.01)
         self.assertIsNone(self.app.playing_path)
