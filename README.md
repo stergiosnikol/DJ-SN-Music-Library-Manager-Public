@@ -48,18 +48,14 @@ through portable ZIP archives.
 
 ## Installation
 
-Download:
-
-DJ_SN_Music_Library_Manager_v3.23.0_macOS_ARM64.zip
+[Download the standalone macOS ARM64 ZIP](https://github.com/stergiosnikol/DJ-SN-Music-Library-Manager-Public/releases/download/v3.23.0/DJ_SN_Music_Library_Manager_v3.23.0_macOS_ARM64.zip).
 
 1. Extract the ZIP archive.
 2. Move DJ_SN Music Library Manager.app to Applications.
-3. Launch the application from Applications or the Dock.
-4. Select your music library.
-5. Scan your music collection.
+3. Double-click DJ_SN Music Library Manager in Applications.
+4. If this is your first installation, select your music library and scan your collection. Upgrades keep your existing catalog and settings.
 
-The standalone application does not require
-a separate Python installation.
+The standalone application includes everything it needs to run on Apple Silicon. You can launch it without Terminal, a separate Python installation, or additional dependencies.
 
 macOS may request permission to access external drives
 and music folders.
