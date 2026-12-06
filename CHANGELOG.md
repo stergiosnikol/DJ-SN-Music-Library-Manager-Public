@@ -4,6 +4,7 @@
 
 - Added Smart Search Engine. Searches use Unicode case folding, ignore Greek and Latin accents, normalize whitespace, and accept partial filenames with or without file extensions.
 - Search combines indexed matches with a background walk of the mounted library. Enter runs Find, newer searches supersede unfinished requests, and identical filenames at different paths stay separate.
+- Retained the 2,000-result display limit and the total matching count.
 - Distinguished the indexed in-library count from total stored rows. Search keeps playback and Auto Play Next running.
 
 ## 3.24.1

@@ -29,6 +29,7 @@ Developed by Stergios Nikolaou.
 - Type part of a filename and press Enter or click Find. Filename searches accept queries with or without the audio extension and ignore differences in case, accents, and repeated whitespace.
 - Entire library searches the configured music root. Current folder limits results to the current folder and its descendants within the library. Matching files on the mounted drive appear even if they have never been indexed. Tracks with the same filename in different folders are shown separately.
 - Search runs in the background without interrupting playback. Indexed matches can appear first while the drive is searched. Starting another search supersedes the previous one.
+- The list displays up to 2,000 search results. The status line shows the total number of matches.
 - The status line distinguishes indexed tracks in the configured library from all stored database rows. Hidden macOS metadata files and rows outside the library are excluded from the in-library count.
 
 ## Smart Navigation & Track Memory
