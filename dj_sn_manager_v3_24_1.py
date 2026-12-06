@@ -73,6 +73,54 @@ def load_navigation_memory(path):
     }
 
 
+def visible_audio_batches(base, onerror=None):
+    """Yield the same visible audio files for indexing and on-disk searches."""
+    for folder, dirs, names in os.walk(base, onerror=onerror):
+        dirs[:] = [name for name in dirs if not name.startswith('.')
+                   and name.casefold() not in ('$recycle.bin', 'system volume information')]
+        yield [path for name in names if not name.startswith('.')
+               and (path := Path(folder, name)).suffix.lower() in EXTS]
+
+
+def folder_filter(folder):
+    folder = os.path.abspath(os.path.expanduser(folder))
+    prefix = folder.rstrip('/') + '/'
+    return '(folder = ? OR substr(folder, 1, ?) = ?)', (folder, len(prefix), prefix)
+
+
+def search_base(library, folder=None):
+    library = os.path.abspath(os.path.expanduser(library))
+    if folder is not None:
+        folder = os.path.abspath(os.path.expanduser(folder))
+        shared = os.path.commonpath((library, folder))
+        if shared == library:
+            library = folder
+        elif shared != folder:
+            return None
+    if library in ('/', '/Volumes', str(Path.home())):
+        return None
+    if any(part.startswith('.') or part.casefold() in ('$recycle.bin', 'system volume information')
+           for part in Path(library).parts):
+        return None
+    return library
+
+
+def find_audio_on_disk(base, term, cancelled, onerror):
+    # Match the catalog's SQLite LIKE semantics, including ASCII case folding.
+    pattern = re.sub(r'%+', '%', term)
+    match = re.compile(re.escape(pattern).replace('%', '.*').replace('_', '.'),
+                       re.ASCII | re.IGNORECASE | re.DOTALL).search
+    results = {}
+    for batch in visible_audio_batches(base, onerror):
+        if cancelled():
+            break
+        for path in batch:
+            title, folder = path.stem, str(path.parent)
+            if (match(title) or match(folder)) and os.path.isfile(path):
+                results[str(path)] = (str(path), title, folder, path.suffix.lower(), 0)
+    return results
+
+
 def _path_key(value):
     return unicodedata.normalize('NFC', value).casefold()
 
@@ -347,6 +395,11 @@ class App:
         self.history_focus = None
         self.browser_mode = True  # Show real disk folders, like Finder
         self.scan_queue = queue.Queue()
+        self.search_results = queue.Queue()
+        self.disk_search_key = None
+        self.disk_search_cancel = threading.Event()
+        self.disk_search_rows = None
+        self.disk_search_partial = False
         self.copy_queue = queue.Queue()
         self.copying = False
         self.scanning = False
@@ -373,8 +426,8 @@ class App:
         search = ttk.Frame(root, padding=(12, 0, 12, 10)); search.pack(fill='x')
         ttk.Label(search, text='Search:').pack(side='left')
         entry = ttk.Entry(search, textvariable=self.query, width=30); entry.pack(side='left', padx=6)
-        entry.bind('<Return>', lambda e: self.refresh())
-        ttk.Button(search, text='Find', command=self.refresh).pack(side='left')
+        entry.bind('<Return>', self.search)
+        ttk.Button(search, text='Find', command=self.search).pack(side='left')
         ttk.Button(search, text='Show all', command=self.show_all).pack(side='left', padx=3)
         ttk.Button(search, text='Show folder tracks', command=self.show_folder_tracks).pack(side='left', padx=3)
         ttk.Radiobutton(search, text='Current folder', variable=self.scope, value='folder', command=self.show_folder_tracks).pack(side='left', padx=3)
@@ -440,6 +493,7 @@ class App:
             self.root.after(300, lambda: self.status.set(
                 'Direct drag needs tkinterdnd2; use Reveal for Apple Music Drag and drag from Finder.'))
         self.root.after(150, self.poll_scan)
+        self.root.after(100, self.poll_search)
         self.root.after(150, self.poll_copy)
 
     def setup_drag_source(self):
@@ -759,6 +813,7 @@ class App:
             messagebox.showinfo('Export in progress', 'Wait for the playlist ZIP export to finish.',
                                 parent=self.root)
             return
+        self.disk_search_cancel.set()
         self._remember_folder_view()
         self.stop()
         try:
@@ -1132,18 +1187,9 @@ class App:
         try:
             connection = sqlite3.connect(DB, timeout=30)
             connection.execute('PRAGMA busy_timeout=30000')
-            for dirpath, dirs, files in os.walk(base):
-                dirs[:] = [d for d in dirs if not d.startswith('.')
-                           and d.casefold() not in ('$recycle.bin', 'system volume information')]
-                batch = []
-                for name in files:
-                    if name.startswith('.'):
-                        continue
-                    p = Path(dirpath) / name
-                    if p.suffix.lower() not in EXTS:
-                        continue
-                    batch.append((str(p), p.stem, str(p.parent), p.suffix.lower()))
-                    count += 1
+            for paths in visible_audio_batches(base):
+                batch = [(str(p), p.stem, str(p.parent), p.suffix.lower()) for p in paths]
+                count += len(batch)
                 if batch:
                     connection.executemany('INSERT INTO tracks(path,title,folder,ext) VALUES(?,?,?,?) '
                                            'ON CONFLICT(path) DO UPDATE SET title=excluded.title, '
@@ -1178,12 +1224,60 @@ class App:
             pass
         self.root.after(150, self.poll_scan)
 
+    def search(self, event=None):
+        self._start_disk_search(None)
+        self.refresh()
+
+    def _start_disk_search(self, key):
+        if key == self.disk_search_key:
+            return
+        self.disk_search_cancel.set()
+        self.disk_search_key = key
+        self.disk_search_cancel = cancelled = threading.Event()
+        self.disk_search_rows = None
+        self.disk_search_partial = False
+        if key is not None:
+            threading.Thread(target=self._search_disk, args=(*key, cancelled), daemon=True).start()
+
+    def _search_disk(self, base, term, cancelled):
+        partial = False
+
+        def unreadable(error):
+            nonlocal partial
+            partial = True
+
+        rows = find_audio_on_disk(base, term, cancelled.is_set, unreadable)
+        if not cancelled.is_set():
+            self.search_results.put((cancelled, rows, partial))
+
+    def poll_search(self):
+        try:
+            while True:
+                token, rows, partial = self.search_results.get_nowait()
+                if token is self.disk_search_cancel:
+                    self.disk_search_rows = rows
+                    self.disk_search_partial = partial
+                    selection, focus = self.tree.selection(), self.tree.focus()
+                    scroll = self.tree.yview()[0]
+                    self.refresh()
+                    self.tree.selection_set([path for path in selection if self.tree.exists(path)])
+                    if focus and self.tree.exists(focus):
+                        self.tree.focus(focus)
+                    self.tree.yview_moveto(scroll)
+        except queue.Empty:
+            pass
+        self.root.after(100, self.poll_search)
+
     def refresh(self):
         self._remember_folder_view()
         self.displayed_folder = None
         self.history_focus = None
         for row in self.tree.get_children():
             self.tree.delete(row)
+        term = self.query.get().strip()
+        current_folder = self.folder.get() if self.scope.get() == 'folder' else None
+        base = search_base(self.library_root, current_folder) if term else None
+        self._start_disk_search((base, term) if base is not None else None)
         # Finder-style view: immediate subfolders AND audio files in the same list.
         # Only reads the current directory; never recursively scans the music drive.
         if self.browser_mode and not self.query.get().strip() and self.scope.get() == 'folder':
@@ -1222,28 +1316,38 @@ class App:
         library_condition, library_args = self.library_filter()
         conditions = [library_condition]
         args = list(library_args)
-        folder = self.folder.get().rstrip('/')
-        if self.scope.get() == 'folder':
-            # Match the folder itself and descendants, never similarly named siblings.
-            conditions.append('(folder = ? OR substr(folder, 1, ?) = ?)')
-            prefix = folder + '/'
-            args.extend([folder, len(prefix), prefix])
-        term = self.query.get().strip()
+        if current_folder is not None:
+            folder_condition, folder_args = folder_filter(current_folder)
+            conditions.append(folder_condition)
+            args.extend(folder_args)
         if term:
             conditions.append('(title LIKE ? OR folder LIKE ?)')
             args.extend([f'%{term}%', f'%{term}%'])
-        where = (' WHERE ' + ' AND '.join(conditions)) if conditions else ''
+        where = ' WHERE ' + ' AND '.join(conditions)
         sql = ('SELECT path,title,folder,ext,selected FROM tracks' + where
-               + ' ORDER BY title COLLATE NOCASE LIMIT 2000')
-        for path, title, track_folder, ext, selected in self.db.execute(sql, args):
+               + ' ORDER BY title COLLATE NOCASE')
+        if self.disk_search_rows:
+            rows = dict(self.disk_search_rows)
+            rows.update((row[0], row) for row in self.db.execute(sql, args))
+            matches = len(rows)
+            visible = sorted(rows.values(), key=lambda row: row[1].casefold())[:2000]
+        else:
+            visible = self.db.execute(sql + ' LIMIT 2000', args)
+            matches = self.db.execute('SELECT COUNT(*) FROM tracks' + where, args).fetchone()[0]
+        for path, title, track_folder, ext, selected in visible:
             self.tree.insert('', 'end', iid=path,
                              values=(title, track_folder, ext, 'YES' if selected else '', path))
-        matches = self.db.execute('SELECT COUNT(*) FROM tracks' + where, args).fetchone()[0]
         total = self.db.execute('SELECT COUNT(*) FROM tracks WHERE ' + library_condition, library_args).fetchone()[0]
         chosen = self.db.execute('SELECT COUNT(*) FROM tracks WHERE selected=1 AND ' + library_condition, library_args).fetchone()[0]
-        scope_label = Path(folder).name if self.scope.get() == 'folder' else 'Entire library'
+        scope_label = Path(current_folder).name if current_folder is not None else 'Entire library'
+        search_status = ''
+        if self.disk_search_key is not None:
+            if self.disk_search_rows is None:
+                search_status = ' | Searching disk…'
+            elif self.disk_search_partial:
+                search_status = ' | Some folders were unavailable'
         self.status.set(f'{scope_label}: {matches:,} matching | Catalog: {total:,} | '
-                        f'Playlist: {chosen:,} | Showing {min(matches, 2000):,} of {matches:,}')
+                        f'Playlist: {chosen:,} | Showing {min(matches, 2000):,} of {matches:,}{search_status}')
 
     def select(self):
         paths = self.tree.selection()
@@ -1505,14 +1609,12 @@ class App:
         self.root.after(150, poll)
 
     def library_filter(self):
-        root = str(Path(self.library_root)).rstrip('/')
-        prefix = root + '/'
+        condition, args = folder_filter(self.library_root)
         return (
-            "(folder = ? OR substr(folder, 1, ?) = ?) "
-            "AND instr(path, '/.') = 0 "
+            condition + " AND instr(path, '/.') = 0 "
             "AND instr(lower(path), '/$recycle.bin/') = 0 "
             "AND instr(lower(path), '/system volume information/') = 0",
-            (root, len(prefix), prefix)
+            args
         )
 
     def export_playlist_zip(self):
