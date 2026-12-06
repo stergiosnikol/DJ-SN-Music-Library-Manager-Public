@@ -1,12 +1,16 @@
 import sqlite3
 import tempfile
+import threading
+import unicodedata
+import wave
 import time
 import tkinter as tk
 import unittest
 from pathlib import Path
+from tkinter import ttk
 from unittest.mock import patch
 
-import dj_sn_manager_v3_24_1 as manager
+import dj_sn_manager_v3_24_2 as manager
 
 
 class CatalogSearchTests(unittest.TestCase):
@@ -49,8 +53,11 @@ class CatalogSearchTests(unittest.TestCase):
         self.app.scope.set(scope)
         self.app.query.set(term)
         self.app.search()
+        return self.wait_for_search()
+
+    def wait_for_search(self):
         deadline = time.monotonic() + 3
-        while self.app.disk_search_key is not None and self.app.disk_search_rows is None:
+        while not self.app.search_complete:
             self.assertLess(time.monotonic(), deadline, 'On-disk search did not finish')
             self.root.update()
             time.sleep(0.01)
@@ -97,8 +104,141 @@ class CatalogSearchTests(unittest.TestCase):
     def test_new_request_ignores_stale_background_results(self):
         path = self.create_track(self.other, 'Chi Mai.mp3')
         self.assertEqual(self.search(), (path,))
-        old_token = self.app.disk_search_cancel
+        old_token = self.app.search_cancel
         self.assertEqual(self.search('no match'), ())
-        self.app.search_results.put((old_token, {path: (path, 'old', str(self.other), '.mp3', 0)}, False))
+        self.app.search_results.put((old_token, None, True))
         self.app.poll_search()
         self.assertEqual(self.app.tree.get_children(), ())
+
+    def test_requested_english_queries_return_equivalent_path_sets(self):
+        chi = {self.create_track(folder, 'Chi Mai.mp3') for folder in (self.indexed_folder, self.other)}
+        survive = {self.create_track(folder, 'I Will Survive.flac') for folder in (self.indexed_folder, self.other)}
+        for path in chi | survive:
+            if Path(path).parent == self.indexed_folder:
+                self.index(path)
+        for term in ('Chi Mai', 'chi mai', 'CHI MAI', 'cHi MaI'):
+            with self.subTest(term=term):
+                self.assertEqual(set(self.search(term)), chi)
+        for term in ('i will survive', 'I WILL SURVIVE'):
+            with self.subTest(term=term):
+                self.assertEqual(set(self.search(term)), survive)
+
+    def test_greek_case_accents_and_unicode_composition_match_both_sources(self):
+        name = 'Ένα Τραγούδι στο Φώς'
+        indexed = self.create_track(self.indexed_folder, name + '.wav')
+        disk = self.create_track(self.other, unicodedata.normalize('NFD', name) + '.mp3')
+        self.index(indexed)
+        for term in (name, name.lower(), name.upper(), 'ενα τραγουδι στο φως',
+                     unicodedata.normalize('NFD', name.lower())):
+            with self.subTest(term=term):
+                self.assertEqual(set(self.search(term)), {indexed, disk})
+
+    def test_latin_accents_partial_filenames_and_extensions(self):
+        indexed = self.create_track(self.indexed_folder, '01 Beyoncé - Déjà Vu.MP3')
+        disk = self.create_track(self.other, '02 BEYONCE — DEJA VU.mp3')
+        wrong_extension = self.create_track(self.other, '03 Beyonce - Deja Vu.flac')
+        self.index(indexed)
+        for term in ('deja vu.mp3', 'DÉJÀ VU.MP3', 'déjà vu.m'):
+            self.assertEqual(set(self.search(term)), {indexed, disk})
+        self.assertEqual(set(self.search('beyonce')), {indexed, disk, wrong_extension})
+        self.assertEqual(set(self.search('deja vu')), {indexed, disk, wrong_extension})
+
+    def test_enter_runs_find_and_normalizes_query_and_filename_whitespace(self):
+        path = self.create_track(self.other, 'I  Will\tSurvive.mp3')
+        self.app.scope.set('all')
+        entry = next(widget for frame in self.root.winfo_children() for widget in frame.winfo_children()
+                     if isinstance(widget, ttk.Entry) and str(widget.cget('textvariable')) == str(self.app.query))
+        entry.focus_force()
+        self.root.update()
+        self.app.query.set('  I\tWILL\u00a0  SURVIVE  ')
+        entry.event_generate('<Return>')
+        self.assertIsNotNone(self.app.search_key)
+        self.assertEqual(self.wait_for_search(), (path,))
+
+    def test_status_distinguishes_stored_rows_from_indexed_library_tracks(self):
+        track = self.create_track(self.indexed_folder, 'Chi Mai.mp3')
+        sidecar = self.create_track(self.indexed_folder, '._Chi Mai.mp3')
+        elsewhere = self.create_track(self.sibling, 'Chi Mai.mp3')
+        for path in (track, sidecar, elsewhere):
+            self.index(path)
+        self.assertEqual(self.search(), (track,))
+        self.assertIn('Indexed: 1 in library / 3 stored', self.app.status.get())
+
+    def test_background_catalog_and_disk_search_do_not_block_tk_or_autoplay(self):
+        tracks = []
+        for name in ('first.wav', 'second.wav'):
+            path = self.indexed_folder / name
+            with wave.open(str(path), 'wb') as audio:
+                audio.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
+                audio.writeframes(bytes(80 * 8000 * 2))
+            tracks.append(str(path))
+        self.app.navigate(self.indexed_folder)
+        self.app.tree.selection_set(tracks[0])
+        self.app.play_selected()
+        self.app.auto_next.set(True)
+        player = self.app.native_player
+        generation = self.app.play_generation
+        queue = self.app.play_queue[:]
+        entered = threading.Event()
+        release = threading.Event()
+        callback = threading.Event()
+        original = manager.load_indexed_search
+
+        def delayed(*args):
+            entered.set()
+            release.wait(2)
+            return original(*args)
+
+        with patch.object(manager, 'load_indexed_search', side_effect=delayed):
+            try:
+                self.app.scope.set('all')
+                self.app.query.set('first')
+                self.app.search()
+                self.assertTrue(entered.wait(0.5))
+                self.root.after(0, callback.set)
+                self.root.update()
+                self.assertTrue(callback.is_set())
+                self.assertFalse(self.app.search_complete)
+                self.assertIs(self.app.native_player, player)
+                self.assertTrue(player.isPlaying())
+                self.assertEqual(self.app.play_generation, generation)
+                self.assertEqual(self.app.play_queue, queue)
+                player.stop()
+                self.app.check_player(generation)
+                self.assertEqual(self.app.playing_path, tracks[1])
+                self.assertTrue(self.app.native_player.isPlaying())
+            finally:
+                release.set()
+            self.assertEqual(self.wait_for_search(), (tracks[0],))
+        self.assertEqual(self.app.playing_path, tracks[1])
+        self.assertTrue(self.app.native_player.isPlaying())
+
+    def test_new_query_cancels_a_worker_in_progress(self):
+        first = self.create_track(self.other, 'Chi Mai.mp3')
+        second = self.create_track(self.other, 'I Will Survive.mp3')
+        original = manager.find_audio_on_disk
+        entered = threading.Event()
+        release = threading.Event()
+        cancelled = threading.Event()
+
+        def delayed(base, matches, is_cancelled, onerror):
+            if matches('Chi Mai'):
+                entered.set()
+                release.wait(2)
+                if is_cancelled():
+                    cancelled.set()
+                return {first: (first, 'Chi Mai', str(self.other), '.mp3', 0)}
+            return original(base, matches, is_cancelled, onerror)
+
+        with patch.object(manager, 'find_audio_on_disk', side_effect=delayed):
+            try:
+                self.app.scope.set('all')
+                self.app.query.set('Chi Mai')
+                self.app.search()
+                self.assertTrue(entered.wait(0.5))
+                self.assertEqual(self.search('I Will Survive'), (second,))
+            finally:
+                release.set()
+            self.assertTrue(cancelled.wait(0.5))
+            self.root.update()
+        self.assertEqual(self.app.tree.get_children(), (second,))

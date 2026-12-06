@@ -1,6 +1,6 @@
 # DJ_SN Music Library Manager
 
-### Version 3.24.1 — Standalone macOS Beta
+### Version 3.24.2 — Standalone macOS Beta
 
 A desktop music library management and playback
 application designed for DJs, music producers
@@ -23,6 +23,13 @@ Developed by Stergios Nikolaou.
 - SQLite database integration
 - Custom music library navigation
 - Playback controls and Auto Play Next
+
+## Smart Search Engine
+
+- Type part of a filename and press Enter or click Find. Filename searches accept queries with or without the audio extension and ignore differences in case, accents, and repeated whitespace.
+- Entire library searches the configured music root. Current folder limits results to the current folder and its descendants within the library. Matching files on the mounted drive appear even if they have never been indexed. Tracks with the same filename in different folders are shown separately.
+- Search runs in the background without interrupting playback. Indexed matches can appear first while the drive is searched. Starting another search supersedes the previous one.
+- The status line distinguishes indexed tracks in the configured library from all stored database rows. Hidden macOS metadata files and rows outside the library are excluded from the in-library count.
 
 ## Smart Navigation & Track Memory
 
@@ -57,7 +64,7 @@ through portable ZIP archives.
 
 ## Installation
 
-[Download the standalone macOS ARM64 ZIP](https://github.com/stergiosnikol/DJ-SN-Music-Library-Manager-Public/releases/download/v3.24.1/DJ_SN_Music_Library_Manager_v3.24.1_macOS_ARM64.zip).
+[Download the standalone macOS ARM64 ZIP](https://github.com/stergiosnikol/DJ-SN-Music-Library-Manager-Public/releases/download/v3.24.2/DJ_SN_Music_Library_Manager_v3.24.2_macOS_ARM64.zip).
 
 1. Extract the ZIP archive.
 2. Move DJ_SN Music Library Manager.app to Applications.
@@ -81,7 +88,7 @@ are included in the THIRD_PARTY_LICENSES directory.
 
 ## Project Status
 
-Version 3.24.1 — Beta Release
+Version 3.24.2 — Beta Release
 
 Active development and testing.
 

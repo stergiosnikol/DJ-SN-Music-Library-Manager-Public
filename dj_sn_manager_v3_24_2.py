@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """DJ_SN Music Library Manager — read-only catalog and playlist builder."""
 import csv
+import fnmatch
 import shutil
 import uuid
 import threading
@@ -10,6 +11,7 @@ import re
 import tempfile
 import unicodedata
 import zipfile
+from contextlib import closing
 from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit
 import sqlite3
@@ -105,20 +107,88 @@ def search_base(library, folder=None):
     return library
 
 
-def find_audio_on_disk(base, term, cancelled, onerror):
-    # Match the catalog's SQLite LIKE semantics, including ASCII case folding.
-    pattern = re.sub(r'%+', '%', term)
-    match = re.compile(re.escape(pattern).replace('%', '.*').replace('_', '.'),
-                       re.ASCII | re.IGNORECASE | re.DOTALL).search
+def search_text(value):
+    if value.isascii():
+        return ' '.join(value.lower().split())
+    decomposed = unicodedata.normalize('NFKD', value)
+    unaccented = ''.join(char for char in decomposed if not unicodedata.category(char).startswith('M'))
+    return ' '.join(unaccented.casefold().split())
+
+
+def search_matcher(term):
+    pattern = re.sub(r'%+', '%', search_text(term))
+    if '%' not in pattern and '_' not in pattern:
+        def matches(value):
+            return pattern in search_text(value)
+        return matches
+    # Keep the existing SQLite LIKE wildcard behavior for % and _.
+    wildcard_chars = {'%': '*', '_': '?', '[': '[[]', '*': '[*]', '?': '[?]'}
+    glob = ''.join(wildcard_chars.get(char, char) for char in pattern)
+    wildcard = re.compile(fnmatch.translate('*' + glob + '*'))
+    return lambda value: wildcard.match(search_text(value)) is not None
+
+
+def find_audio_on_disk(base, matches, cancelled, onerror):
     results = {}
     for batch in visible_audio_batches(base, onerror):
         if cancelled():
             break
+        if not batch:
+            continue
+        folder = str(batch[0].parent)
+        folder_matches = matches(folder)
         for path in batch:
-            title, folder = path.stem, str(path.parent)
-            if (match(title) or match(folder)) and os.path.isfile(path):
-                results[str(path)] = (str(path), title, folder, path.suffix.lower(), 0)
+            if cancelled():
+                return results
+            if (folder_matches or matches(path.name)) and os.path.isfile(path):
+                results[str(path)] = (str(path), path.stem, folder, path.suffix.lower(), 0)
     return results
+
+
+def library_filter(root):
+    condition, args = folder_filter(root)
+    return (
+        condition + " AND instr(path, '/.') = 0 "
+        "AND instr(lower(path), '/$recycle.bin/') = 0 "
+        "AND instr(lower(path), '/system volume information/') = 0",
+        args
+    )
+
+
+@dataclass
+class SearchResult:
+    rows: list
+    matches: int
+    indexed: int
+    stored: int
+    playlist: int
+    status: str = ''
+
+
+def search_result(rows, indexed, stored, playlist, status=''):
+    visible = sorted(rows.values(), key=lambda row: (row[1].casefold(), row[0]))[:2000]
+    return SearchResult(visible, len(rows), indexed, stored, playlist, status)
+
+
+def load_indexed_search(database, library, folder, matches, cancelled):
+    with closing(sqlite3.connect(database.absolute().as_uri() + '?mode=ro', uri=True)) as db:
+        db.set_progress_handler(lambda: int(cancelled()), 1000)
+        db.create_function('search_match', 1, lambda value: int(bool(matches(value or ''))))
+        db.create_function('search_filename', 1, os.path.basename)
+        condition, args = library_filter(library)
+        indexed, playlist = db.execute(
+            'SELECT COUNT(*), COUNT(CASE WHEN selected=1 THEN 1 END) FROM tracks WHERE ' + condition,
+            args).fetchone()
+        stored = db.execute('SELECT COUNT(*) FROM tracks').fetchone()[0]
+        if folder is not None:
+            folder_condition, folder_args = folder_filter(folder)
+            condition += ' AND ' + folder_condition
+            args += folder_args
+        rows = db.execute(
+            'SELECT path,title,folder,ext,selected FROM tracks WHERE ' + condition
+            + ' AND (search_match(title) OR search_match(folder) OR search_match(search_filename(path)))',
+            args)
+        return {row[0]: row for row in rows}, indexed, stored, playlist
 
 
 def _path_key(value):
@@ -358,7 +428,7 @@ def write_playlist_zip(folder, name, audio, manifest, progress=lambda *_: None):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title('DJ_SN Music Library Manager v3.24.1 — Standalone macOS Beta')
+        root.title('DJ_SN Music Library Manager v3.24.2 — Standalone macOS Beta')
         root.geometry('1100x680')
         DB.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(DB)
@@ -395,11 +465,12 @@ class App:
         self.history_focus = None
         self.browser_mode = True  # Show real disk folders, like Finder
         self.scan_queue = queue.Queue()
+        self.search_database = DB
         self.search_results = queue.Queue()
-        self.disk_search_key = None
-        self.disk_search_cancel = threading.Event()
-        self.disk_search_rows = None
-        self.disk_search_partial = False
+        self.search_key = None
+        self.search_cancel = threading.Event()
+        self.search_result = None
+        self.search_complete = True
         self.copy_queue = queue.Queue()
         self.copying = False
         self.scanning = False
@@ -813,7 +884,7 @@ class App:
             messagebox.showinfo('Export in progress', 'Wait for the playlist ZIP export to finish.',
                                 parent=self.root)
             return
-        self.disk_search_cancel.set()
+        self.search_cancel.set()
         self._remember_folder_view()
         self.stop()
         try:
@@ -1213,8 +1284,9 @@ class App:
                 elif kind == 'done':
                     self.scanning = False
                     self.scan_button.configure(state='normal')
-                    self.refresh()
-                    self.status.set(f'Scan complete: {value:,} files checked. Catalog saved. Display is filtered to selected scope.')
+                    self.search()
+                    if not search_text(self.query.get()):
+                        self.status.set(f'Scan complete: {value:,} files checked. Catalog saved. Display is filtered to selected scope.')
                 elif kind == 'error':
                     self.scanning = False
                     self.scan_button.configure(state='normal')
@@ -1225,59 +1297,101 @@ class App:
         self.root.after(150, self.poll_scan)
 
     def search(self, event=None):
-        self._start_disk_search(None)
+        self._start_search(None)
         self.refresh()
 
-    def _start_disk_search(self, key):
-        if key == self.disk_search_key:
+    def _start_search(self, key):
+        if key == self.search_key:
             return
-        self.disk_search_cancel.set()
-        self.disk_search_key = key
-        self.disk_search_cancel = cancelled = threading.Event()
-        self.disk_search_rows = None
-        self.disk_search_partial = False
+        self.search_cancel.set()
+        self.search_key = key
+        self.search_cancel = cancelled = threading.Event()
+        self.search_result = None
+        self.search_complete = key is None
         if key is not None:
-            threading.Thread(target=self._search_disk, args=(*key, cancelled), daemon=True).start()
+            threading.Thread(target=self._search_worker, args=(*key, cancelled), daemon=True).start()
 
-    def _search_disk(self, base, term, cancelled):
+    def _search_worker(self, library, folder, term, cancelled):
+        matches = search_matcher(term)
+        base = search_base(library, folder)
+        try:
+            indexed_rows, indexed, stored, playlist = load_indexed_search(
+                self.search_database, library, folder, matches, cancelled.is_set)
+        except sqlite3.Error:
+            if not cancelled.is_set():
+                self.search_results.put((cancelled, None, True))
+            return
+        if cancelled.is_set():
+            return
+        if base is None:
+            self.search_results.put((cancelled, search_result(indexed_rows, indexed, stored, playlist), True))
+            return
+
+        early = search_result(indexed_rows, indexed, stored, playlist, ' | Searching disk…')
+        self.search_results.put((cancelled, early, False))
         partial = False
 
         def unreadable(error):
             nonlocal partial
             partial = True
 
-        rows = find_audio_on_disk(base, term, cancelled.is_set, unreadable)
+        rows = find_audio_on_disk(base, matches, cancelled.is_set, unreadable)
         if not cancelled.is_set():
-            self.search_results.put((cancelled, rows, partial))
+            rows.update(indexed_rows)
+            status = ' | Some folders were unavailable' if partial else ''
+            self.search_results.put((cancelled, search_result(rows, indexed, stored, playlist, status), True))
 
     def poll_search(self):
         try:
             while True:
-                token, rows, partial = self.search_results.get_nowait()
-                if token is self.disk_search_cancel:
-                    self.disk_search_rows = rows
-                    self.disk_search_partial = partial
-                    selection, focus = self.tree.selection(), self.tree.focus()
-                    scroll = self.tree.yview()[0]
-                    self.refresh()
-                    self.tree.selection_set([path for path in selection if self.tree.exists(path)])
-                    if focus and self.tree.exists(focus):
-                        self.tree.focus(focus)
-                    self.tree.yview_moveto(scroll)
+                token, result, complete = self.search_results.get_nowait()
+                if token is self.search_cancel:
+                    self.search_result = result
+                    self.search_complete = complete
+                    self._render_search_results()
         except queue.Empty:
             pass
         self.root.after(100, self.poll_search)
+
+    def _render_search_results(self):
+        selection, focus = self.tree.selection(), self.tree.focus()
+        scroll = self.tree.yview()[0]
+        self.tree.delete(*self.tree.get_children())
+        result = self.search_result
+        if result is None:
+            message = 'Could not read the music catalog.' if self.search_complete else 'Searching catalog…'
+            self.status.set(message)
+            return
+        self._show_catalog_rows(result.rows)
+        self.tree.selection_set([path for path in selection if self.tree.exists(path)])
+        if focus and self.tree.exists(focus):
+            self.tree.focus(focus)
+        self.tree.yview_moveto(scroll)
+        self._catalog_status(self.search_key[1], result.matches, result.indexed, result.stored,
+                             result.playlist, result.status)
+
+    def _show_catalog_rows(self, rows):
+        for path, title, folder, ext, selected in rows:
+            self.tree.insert('', 'end', iid=path,
+                             values=(title, folder, ext, 'YES' if selected else '', path))
+
+    def _catalog_status(self, folder, matches, indexed, stored, playlist, status=''):
+        label = Path(folder).name if folder is not None else 'Entire library'
+        self.status.set(f'{label}: {matches:,} matching | Indexed: {indexed:,} in library / {stored:,} stored | '
+                        f'Playlist: {playlist:,} | Showing {min(matches, 2000):,} of {matches:,}{status}')
 
     def refresh(self):
         self._remember_folder_view()
         self.displayed_folder = None
         self.history_focus = None
-        for row in self.tree.get_children():
-            self.tree.delete(row)
-        term = self.query.get().strip()
+        self.tree.delete(*self.tree.get_children())
+        term = search_text(self.query.get())
         current_folder = self.folder.get() if self.scope.get() == 'folder' else None
-        base = search_base(self.library_root, current_folder) if term else None
-        self._start_disk_search((base, term) if base is not None else None)
+        self._start_search((self.library_root, current_folder, term) if term else None)
+        if term:
+            self.browser_mode = False
+            self._render_search_results()
+            return
         # Finder-style view: immediate subfolders AND audio files in the same list.
         # Only reads the current directory; never recursively scans the music drive.
         if self.browser_mode and not self.query.get().strip() and self.scope.get() == 'folder':
@@ -1320,34 +1434,16 @@ class App:
             folder_condition, folder_args = folder_filter(current_folder)
             conditions.append(folder_condition)
             args.extend(folder_args)
-        if term:
-            conditions.append('(title LIKE ? OR folder LIKE ?)')
-            args.extend([f'%{term}%', f'%{term}%'])
         where = ' WHERE ' + ' AND '.join(conditions)
         sql = ('SELECT path,title,folder,ext,selected FROM tracks' + where
-               + ' ORDER BY title COLLATE NOCASE')
-        if self.disk_search_rows:
-            rows = dict(self.disk_search_rows)
-            rows.update((row[0], row) for row in self.db.execute(sql, args))
-            matches = len(rows)
-            visible = sorted(rows.values(), key=lambda row: row[1].casefold())[:2000]
-        else:
-            visible = self.db.execute(sql + ' LIMIT 2000', args)
-            matches = self.db.execute('SELECT COUNT(*) FROM tracks' + where, args).fetchone()[0]
-        for path, title, track_folder, ext, selected in visible:
-            self.tree.insert('', 'end', iid=path,
-                             values=(title, track_folder, ext, 'YES' if selected else '', path))
-        total = self.db.execute('SELECT COUNT(*) FROM tracks WHERE ' + library_condition, library_args).fetchone()[0]
-        chosen = self.db.execute('SELECT COUNT(*) FROM tracks WHERE selected=1 AND ' + library_condition, library_args).fetchone()[0]
-        scope_label = Path(current_folder).name if current_folder is not None else 'Entire library'
-        search_status = ''
-        if self.disk_search_key is not None:
-            if self.disk_search_rows is None:
-                search_status = ' | Searching disk…'
-            elif self.disk_search_partial:
-                search_status = ' | Some folders were unavailable'
-        self.status.set(f'{scope_label}: {matches:,} matching | Catalog: {total:,} | '
-                        f'Playlist: {chosen:,} | Showing {min(matches, 2000):,} of {matches:,}{search_status}')
+               + ' ORDER BY title COLLATE NOCASE LIMIT 2000')
+        self._show_catalog_rows(self.db.execute(sql, args))
+        matches = self.db.execute('SELECT COUNT(*) FROM tracks' + where, args).fetchone()[0]
+        indexed, playlist = self.db.execute(
+            'SELECT COUNT(*), COUNT(CASE WHEN selected=1 THEN 1 END) FROM tracks WHERE ' + library_condition,
+            library_args).fetchone()
+        stored = self.db.execute('SELECT COUNT(*) FROM tracks').fetchone()[0]
+        self._catalog_status(current_folder, matches, indexed, stored, playlist)
 
     def select(self):
         paths = self.tree.selection()
@@ -1361,7 +1457,7 @@ class App:
             'INSERT INTO tracks(path,title,folder,ext,selected) VALUES(?,?,?,?,1) '
             'ON CONFLICT(path) DO UPDATE SET selected=1',
             [(p, Path(p).stem, str(Path(p).parent), Path(p).suffix.lower()) for p in paths])
-        self.db.commit(); self.refresh()
+        self.db.commit(); self.search()
 
     def show_in_finder(self):
         selection = self.tree.selection()
@@ -1609,13 +1705,7 @@ class App:
         self.root.after(150, poll)
 
     def library_filter(self):
-        condition, args = folder_filter(self.library_root)
-        return (
-            condition + " AND instr(path, '/.') = 0 "
-            "AND instr(lower(path), '/$recycle.bin/') = 0 "
-            "AND instr(lower(path), '/system volume information/') = 0",
-            args
-        )
+        return library_filter(self.library_root)
 
     def export_playlist_zip(self):
         if self.zip_exporting:
