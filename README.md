@@ -1,6 +1,6 @@
 # DJ_SN Music Library Manager
 
-### Version 3.24.4 — Standalone macOS Beta
+### Version 3.24.5 — Standalone macOS Beta
 
 A desktop music library management and playback
 application designed for DJs, music producers
@@ -40,9 +40,11 @@ Developed by Stergios Nikolaou.
 - The folder browser remembers the last visited folder, the last track selected in each folder, and each folder's scroll position across app restarts.
 - Select a track and use Play selected, double-click it, or press Space to continue from its saved playback position. Finished tracks start from the beginning. Auto Play Next starts the next track from the beginning.
 - Browsing and restoring a selection leave the current player alone. A file or folder that is unavailable is skipped or shown as unavailable.
-- The app saves this memory locally on close in `navigation_memory.json`, alongside the existing catalog and settings.
+- The app saves this memory locally on Quit in `navigation_memory.json`, alongside the existing catalog and settings.
 
 ## Playback shortcuts
+
+- The red close button hides the main window and keeps playback running. Click the app icon in the Dock to reopen it. Use Command-Q or the app menu’s Quit command to exit.
 
 - Adjust Volume beside the timeline to change the app’s playback volume immediately. The last setting is remembered; it does not change the Mac’s system volume or an external mixer.
 
@@ -68,7 +70,7 @@ through portable ZIP archives.
 
 ## Installation
 
-[Download the standalone macOS ARM64 ZIP](https://github.com/stergiosnikol/DJ-SN-Music-Library-Manager-Public/releases/download/v3.24.4/DJ_SN_Music_Library_Manager_v3.24.4_macOS_ARM64.zip).
+[Download the standalone macOS ARM64 ZIP](https://github.com/stergiosnikol/DJ-SN-Music-Library-Manager-Public/releases/download/v3.24.5/DJ_SN_Music_Library_Manager_v3.24.5_macOS_ARM64.zip).
 
 1. Extract the ZIP archive.
 2. Move DJ_SN Music Library Manager.app to Applications.
@@ -92,7 +94,7 @@ are included in the THIRD_PARTY_LICENSES directory.
 
 ## Project Status
 
-Version 3.24.2 — Beta Release
+Version 3.24.5 — Beta Release
 
 Active development and testing.
 
