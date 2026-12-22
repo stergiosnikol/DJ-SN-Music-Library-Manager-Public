@@ -1,6 +1,6 @@
 # DJ_SN Music Library Manager
 
-### Version 3.24.2 — Standalone macOS Beta
+### Version 3.24.4 — Standalone macOS Beta
 
 A desktop music library management and playback
 application designed for DJs, music producers
@@ -22,7 +22,8 @@ Developed by Stergios Nikolaou.
 - External storage support
 - SQLite database integration
 - Custom music library navigation
-- Playback controls and Auto Play Next
+- Playback controls, adjustable playback volume (0–100%), and Auto Play Next
+- Adjustable track text and row size for smaller displays
 
 ## Smart Search Engine
 
@@ -42,6 +43,8 @@ Developed by Stergios Nikolaou.
 - The app saves this memory locally on close in `navigation_memory.json`, alongside the existing catalog and settings.
 
 ## Playback shortcuts
+
+- Adjust Volume beside the timeline to change the app’s playback volume immediately. The last setting is remembered; it does not change the Mac’s system volume or an external mixer.
 
 - Click the progress bar to seek immediately, or drag to preview a position and release to seek. Both work during playback and pause.
 - Press Space to play the selected track. Press it again to pause or resume. Selecting a different track and pressing Space starts that track.
@@ -65,7 +68,7 @@ through portable ZIP archives.
 
 ## Installation
 
-[Download the standalone macOS ARM64 ZIP](https://github.com/stergiosnikol/DJ-SN-Music-Library-Manager-Public/releases/download/v3.24.2/DJ_SN_Music_Library_Manager_v3.24.2_macOS_ARM64.zip).
+[Download the standalone macOS ARM64 ZIP](https://github.com/stergiosnikol/DJ-SN-Music-Library-Manager-Public/releases/download/v3.24.4/DJ_SN_Music_Library_Manager_v3.24.4_macOS_ARM64.zip).
 
 1. Extract the ZIP archive.
 2. Move DJ_SN Music Library Manager.app to Applications.
